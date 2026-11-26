@@ -14,6 +14,61 @@ openapi: "POST /message/{serviceId}"
 
 This endpoint is rate limited to **400** messages per second.
 
+## Sender and template eligibility
+
+The `serviceId` path parameter is the service `id` returned by
+[List Services](/service/list). Check the sender's `ownership` and
+`messagingPolicy` fields before selecting a request mode or template.
+
+### Plain-text messages
+
+`SendToEach` and `SendToMany` are plain-text modes. They are accepted only by a
+standard team-owned sender:
+
+| Sender | Plain-text messages |
+| ------ | ------------------- |
+| Team-owned with `messagingPolicy.type: Standard` | Accepted |
+| Team-owned with `messagingPolicy.type: PoliticalCampaign` | Rejected with `Political campaign services only accept approved template messages.` |
+| Belio-managed | Rejected with `Managed services only accept managed template messages.` |
+
+### Template messages
+
+A template can be sent only when its `status` is `Active` and it belongs to the
+authenticated team. Its `scope` and approval status must also be compatible
+with the sender:
+
+| Sender | Eligible template |
+| ------ | ----------------- |
+| Team-owned, `Standard` | A `TeamMessaging` template with `policy.type: Standard`; or a `ManagedService` template with `approvalStatus: APPROVED` or `FLAGGED` |
+| Team-owned, `PoliticalCampaign` | A `TeamMessaging` template with `policy.type: PoliticalCampaign` and `approvalStatus: APPROVED` exactly |
+| Belio-managed with ownership `key` | A `ManagedService` template whose `scope.key` matches the sender's ownership key and whose `approvalStatus` is `APPROVED` or `FLAGGED` |
+
+`FLAGGED` is not accepted for a political campaign template. See
+[List templates](/messaging/sms/templates/list-templates) for the `scope` shape
+and [Template Parameters](/messaging/sms/templates/parameters) for parameter
+validation.
+
+### Political campaign sending restrictions
+
+Political campaign messages are sent only during the window from **6:00am to
+6:00pm**. Attempts outside this window are rejected.
+
+The message must contain the opt-out instruction
+`STOP *456*9*5#`. If the final message does not contain that exact text,
+the API appends `STOP *456*9*5#` to the end of the message before it is sent.
+
+Template selection failures return an error response with a `desc` message.
+Depending on the failed check, messages include:
+
+- `Template is not active`
+- `Template does not belong to this team`
+- `Template is not approved`
+- `Political campaign templates must be approved before sending. Current approval status: FLAGGED`
+- `Political campaign templates can only be sent by political campaign services`
+- `Political campaign services only accept approved template messages`
+- `Managed service requires a template for key '<key>'`
+- `Message template <id> not found`
+
 ## Request Modes
 
 The required `type` field selects one of four request modes. **Free-form** modes
@@ -206,10 +261,7 @@ referencing its `templateId` (see [SMS Templates](/messaging/sms/templates/intro
 | 400  | Invalid phone numbers      | `Invalid phone numbers: ...`                                                                    |
 | 400  | Empty addresses / messages | `No valid recipients found...` or `No valid messages found...`                                  |
 | 400  | Too many recipients        | `Maximum number of recipients exceeded.` (10 for both free-form and template modes)            |
-| 400  | Template not found         | `Message template tpl-sms-001 not found.`                                                       |
-| 400  | Template not sendable      | `Message template tpl-sms-001 is not sendable. Current status: Active and approval status: PENDING` |
-| 400  | Managed service not found  | `Managed service descriptor not found for key: otp-service`. See [Belio-managed Senders and Approval](/messaging/sms/templates/introduction#belio-managed-senders-and-approval). |
-| 400  | Category mismatch          | `Template category AUTHENTICATION does not match managed service descriptor category MARKETING`. See [Belio-managed Senders and Approval](/messaging/sms/templates/introduction#belio-managed-senders-and-approval). |
+| 400  | Template selection failure | See [template selection errors](#sender-and-template-eligibility).                                |
 | 400  | Insufficient message units | Team balance error message. Raised when consumption fails entirely for the routable units      |
 | 400  | Invalid `receiptRequest`   | Correlator or callback URL validation message                                                  |
 | 401  | Authentication failure     | —                                                                                              |
@@ -237,7 +289,7 @@ For **TemplateSendToEach**, errors are keyed by recipient phone number:
     ],
         "254700111214": [
         "Missing required parameter 'code'",
-        "Parameter 'sample': Value for parameter 'sample' must be a valid name"
+        "Value for parameter 'sample' must be a valid name"
     ]
 }
 }
@@ -251,7 +303,7 @@ For **TemplateSendToMany**, errors are returned under a single `errors` key:
     "result": {
     "errors": [
         "Missing required parameter 'code'",
-        "Parameter 'code': Value for parameter 'code' must not exceed 6 characters"
+        "Value for parameter 'code' must not exceed 6 characters"
     ]
 }
 }
@@ -264,10 +316,11 @@ For **TemplateSendToMany**, errors are returned under a single `errors` key:
 | `Missing required parameter '{name}'`                                         | Required placeholder with no default; not supplied in `params` |
 | `Unknown parameter '{name}'`                                                  | Supplied parameter not defined on the template                 |
 | `Duplicate parameter '{name}'`                                                | Same `name` appears more than once in `params`                 |
-| `Parameter '{name}': Value for parameter '{name}' must not exceed N characters` | Value longer than `maxLength`                                |
-| `Parameter '{name}': Value for parameter '{name}' must be alphanumeric`        | `format` is `Alphanumeric`                                    |
-| `Parameter '{name}': Value for parameter '{name}' must be numeric`             | `format` is `Numeric`                                         |
-| `Parameter '{name}': Value for parameter '{name}' must be a valid name`        | `format` is `Name`                                            |
+| `Value for parameter '{name}' must not exceed N characters`                   | Value longer than `maxLength`                                |
+| `Value for parameter '{name}' must be alphanumeric`                           | `format` is `Alphanumeric`                                    |
+| `Value for parameter '{name}' must be numeric`                                | `format` is `Numeric`                                         |
+| `Value for parameter '{name}' must be a valid name`                            | `format` is `Name`                                            |
+| `Value for parameter '{name}' must be an ISO date (YYYY-MM-DD)`                | `format` is `Date`; value is not a real ISO date          |
 | `Value for parameter '{name}' must be non-empty`                              | Empty value                                                    |
 | `Value for parameter '{name}' contains forbidden characters`                  | Value contains `{`, `}`, or control characters                 |
 | `Name must be a non-empty identifier using letters, digits, and underscores`  | Invalid parameter name                                         |
@@ -337,7 +390,7 @@ Request against a service configured for Safaricom only:
     "message": "Hello World",
     "addresses": [
         "254712345678",
-        "254710000000",
+        "254710000000"
     ]
 }
 ```
